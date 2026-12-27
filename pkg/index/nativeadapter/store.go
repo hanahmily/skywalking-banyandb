@@ -163,6 +163,14 @@ func (s *Store) Activity() (uint64, uint64) {
 	return s.Owner.Activity()
 }
 
+// TakeFailures returns the number of owner failures since its previous call.
+func (s *Store) TakeFailures() uint64 {
+	if s == nil || s.Owner == nil {
+		return 0
+	}
+	return s.Owner.TakeFailures()
+}
+
 // Close drains native persistence and releases the owner lease reference.
 func (s *Store) Close() error {
 	if s == nil || s.Owner == nil {

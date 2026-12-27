@@ -230,6 +230,10 @@ exports only a subset. Confirmed absent from `/metrics` on a running container:
   **absent until at least one query has run** (they are registered lazily), so
   a scrape taken before any traffic reads all zeros.
 
+`inverted_index_total_errors` was absent too, so `index_no_errors` read a
+missing metric as 0 and could not fail. It is published since 0.13.0, at 0 on a
+healthy index.
+
 The soak therefore gates on `native_snapshot_bytes` (which is published) and on
 `.seg` file counts on disk, and treats the missing ones as unavailable rather
 than as zeros.

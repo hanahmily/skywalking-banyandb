@@ -1426,3 +1426,59 @@ func TestOwnerFileSnapshotStreamsReopenedDiskBackedSegments(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), count, "the snapshot keeps the reopened segment's deletion mask")
 }
+
+func TestOwnerTakeFailures(t *testing.T) {
+	document := Batch{Documents: []Document{{Identifier: []byte("doc-1")}}}
+
+	t.Run("the persistence fault once and every write refused after it", func(t *testing.T) {
+		// A file where the index directory was makes every persist fail.
+		path := filepath.Join(t.TempDir(), "idx")
+		owner, err := NewOwner(OwnerOptions{Lease: testLease{}, Path: path})
+		require.NoError(t, err)
+		defer func() { _ = owner.Close() }()
+		payload := externalDuplicatePayload(t)
+		streamer, err := owner.EnableExternalSegments()
+		require.NoError(t, err)
+		require.NoError(t, streamer.StartSegment())
+		require.NoError(t, streamer.WriteChunk(payload))
+		staged := streamer.(*externalSegmentStreamer).path
+		moved := filepath.Join(t.TempDir(), "staged")
+		require.NoError(t, os.Rename(staged, moved))
+		streamer.(*externalSegmentStreamer).path = moved
+		require.NoError(t, os.RemoveAll(path))
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+
+		callback := make(chan error, 1)
+		require.NoError(t, owner.Batch(context.Background(), Batch{Documents: document.Documents, PersistentCallback: func(err error) { callback <- err }}))
+		require.ErrorIs(t, <-callback, ErrPersistenceFailed)
+		require.Equal(t, uint64(1), owner.TakeFailures())
+		require.ErrorIs(t, owner.Batch(context.Background(), document), ErrPersistenceFailed)
+		require.ErrorIs(t, owner.Batch(context.Background(), Batch{Mode: BatchInsertIfAbsent, Documents: document.Documents}), ErrPersistenceFailed)
+		require.Equal(t, uint64(2), owner.TakeFailures())
+		require.ErrorIs(t, streamer.CompleteSegment(), ErrPersistenceFailed)
+		require.Equal(t, uint64(1), owner.TakeFailures(), "a refused synced segment counts too")
+		require.Zero(t, owner.TakeFailures(), "a failure is returned once")
+	})
+
+	t.Run("an invalid document", func(t *testing.T) {
+		owner := newTestOwner(t, nil)
+		require.ErrorIs(t, owner.Batch(context.Background(), Batch{Documents: []Document{{}}}), ErrInvalidDocument)
+		require.Equal(t, uint64(1), owner.TakeFailures())
+	})
+
+	t.Run("not a write whose caller gave up", func(t *testing.T) {
+		owner := newTestOwner(t, nil)
+		canceled, cancel := context.WithCancel(context.Background())
+		cancel()
+		require.ErrorIs(t, owner.Batch(canceled, document), context.Canceled)
+		require.Zero(t, owner.TakeFailures())
+	})
+
+	t.Run("not a write that lost the race with Close", func(t *testing.T) {
+		owner, err := NewOwner(OwnerOptions{Lease: testLease{}})
+		require.NoError(t, err)
+		require.NoError(t, owner.Close())
+		require.ErrorIs(t, owner.Batch(context.Background(), document), ErrOwnerClosed)
+		require.Zero(t, owner.TakeFailures())
+	})
+}

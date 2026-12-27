@@ -159,6 +159,7 @@ func (s *externalSegmentStreamer) CompleteSegment() error {
 	}
 	s.mu.Unlock()
 	if closeErr != nil {
+		s.owner.countRefusal(closeErr)
 		_ = fileSystem.DeleteFile(stagedPath)
 		s.owner.removeExternalStreamer(s)
 		return closeErr

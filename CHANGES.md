@@ -36,6 +36,7 @@ Release Notes.
 - Upgrade `hono` to 4.13.28 in MCP to address GHSA-fchq-xxfc-3c5m.
 - Release the circuit breaker's half-open probe when a batch write ends without a recorded success or failure, such as when its writer cancels the stream or the stream cannot be opened. The batch publisher kept the probe, so a healthy node whose breaker had cooled down after a brief overload rejected every later write from that liaison as `circuit breaker open` until restart.
 - Fix a property vanishing on a standalone server when it is updated with an empty `INT_ARRAY` tag: encoding the tag panicked, but `PropertyService.Apply` reported success and deleted the previous revision. An empty array is now stored, and `Apply` and `Delete` return the error of a failed local write. Fixes [apache/skywalking#14458](https://github.com/apache/skywalking/issues/14458).
+- Report `inverted_index_total_errors` again for the series index, the stream element index and the property store, including the schema registry. Since the native index replaced the previous engine in 0.12.0 the metric was registered but never exported, so an index that failed to write to disk and then refused every later write was visible only in logs, while the rows were stored and acknowledged without their index entries. See [Index Errors](docs/operation/observability/metrics.md#index-errors-reference).
 
 ### Features
 

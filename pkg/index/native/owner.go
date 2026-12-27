@@ -278,8 +278,12 @@ type Owner struct {
 	// pinned by Acquire (one per searcher).
 	admittedDocuments atomic.Uint64
 	acquiredViews     atomic.Uint64
-	persistMu         sync.Mutex
-	persistErr        error
+	// failures counts the failures TakeFailures has not returned yet: the
+	// persistence fault, once, and every write refused by Batch or
+	// CompleteSegment.
+	failures   atomic.Uint64
+	persistMu  sync.Mutex
+	persistErr error
 	// pendingCallbacks accumulates every PersistentCallback admitted since the
 	// persistence worker's last successful (or failed) flush. Multiple
 	// admissions that land before the worker gets a turn share the single
@@ -811,6 +815,7 @@ func (o *Owner) markPersistenceFailure(err error) error {
 	o.mu.Lock()
 	if o.durabilityFault == nil {
 		o.durabilityFault = fmt.Errorf("%w: %w", ErrPersistenceFailed, err)
+		o.failures.Add(1)
 	}
 	fault := o.durabilityFault
 	o.mu.Unlock()
@@ -1131,10 +1136,21 @@ func (o *Owner) Batch(ctx context.Context, batch Batch) error {
 	} else {
 		err = o.batch(batch)
 	}
-	if err == nil {
-		o.admittedDocuments.Add(uint64(len(batch.Documents)))
+	if err != nil {
+		o.countRefusal(err)
+		return err
 	}
-	return err
+	o.admittedDocuments.Add(uint64(len(batch.Documents)))
+	return nil
+}
+
+// countRefusal counts a write this owner did not admit. A write that lost a
+// race with Close, or whose caller gave up, is not an index failure.
+func (o *Owner) countRefusal(err error) {
+	if errors.Is(err, ErrOwnerClosed) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	o.failures.Add(1)
 }
 
 func (o *Owner) batch(batch Batch) error {

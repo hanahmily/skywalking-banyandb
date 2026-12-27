@@ -342,6 +342,7 @@ func (s *seriesIndex) collectMetrics() {
 	s.metrics.ObserveNative(dataCount, dataSizeBytes, labelValues...)
 	admitted, acquired := s.owner.Activity()
 	s.metrics.ObserveNativeActivity(admitted, acquired, labelValues...)
+	s.metrics.AddNativeErrors(s.owner.TakeFailures(), labelValues...)
 }
 
 // ResetCache drops the series index's insert-presence cache. It never

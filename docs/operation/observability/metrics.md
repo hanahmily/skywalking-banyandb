@@ -295,7 +295,7 @@ A write listener that cannot store a row of a batch logs it and goes on with the
 
 So `sum` over every node is the number of rows lost silently; `sum by (container_name)` shows where.
 
-A failure after the rows were stored, such as an index write, is logged but not counted here: the rows themselves are kept. In the native self-observability mode these counters are stored in the `_monitoring` group under the same names without the `banyandb_` prefix; a row of BanyanDB's own logs that a stream write listener skips is counted in `stream_write_dropped_total`, not in `native_log_dropped_total`, which counts what the log sink lost before the write.
+A failure after the rows were stored, such as an index write, is logged but not counted here: the rows themselves are kept. See [Index Errors](#index-errors-reference) for the index. In the native self-observability mode these counters are stored in the `_monitoring` group under the same names without the `banyandb_` prefix; a row of BanyanDB's own logs that a stream write listener skips is counted in `stream_write_dropped_total`, not in `native_log_dropped_total`, which counts what the log sink lost before the write.
 
 **Expression (dropped rows per second by model, group and reason)**: `(sum(rate(banyandb_stream_write_dropped_total{job=~"$job", container_name=~"$role", pod_name=~"$pod"}[$__rate_interval])) by (group, reason)) or (sum(rate(banyandb_measure_write_dropped_total{job=~"$job", container_name=~"$role", pod_name=~"$pod"}[$__rate_interval])) by (group, reason)) or (sum(rate(banyandb_trace_write_dropped_total{job=~"$job", container_name=~"$role", pod_name=~"$pod"}[$__rate_interval])) by (group, reason))`
 
@@ -558,6 +558,22 @@ Term-search rate on the stream tst inverted index, per `group`.
 Total documents in the stream tst inverted index, per `group`. Every shard of a segment writes the same `{group, seg}` series, so the value reflects the documents of a single shard rather than the sum of all shards.
 
 **Expression**: `sum(banyandb_stream_tst_inverted_index_total_doc_count{job=~"$job", container_name=~"$role", pod_name=~"$pod"}) by (group)`
+
+### Index Errors (reference)
+
+When an index cannot write its data to disk, for example because the disk is full, it refuses every later write until its segment is reopened. The rows of those writes are still stored and acknowledged, but a query that needs the missing index entries does not find them: every row of a series that is new to the segment, for the series index. `inverted_index_total_errors` makes this visible. It is 0 on a healthy index:
+
+| Metric | Index | Labels |
+| --- | --- | --- |
+| `banyandb_{measure,stream_storage,trace_storage}_inverted_index_total_errors` | Series index | `group`, `seg` |
+| `banyandb_stream_tst_inverted_index_total_errors` | Stream element index, all shards of the segment | `group`, `seg` |
+| `banyandb_{property,schema_property}_inverted_index_total_errors` | Properties and the schema registry | `group`, `shard` |
+
+It counts the failure to write to disk, once, and then every attempt to write to the index that is refused, including the index segments a data node receives from a liaison. A write may be attempted more than once, so the value tells that index entries are being lost, not how many. A write that is canceled, or that arrives while the segment closes, is not counted. The value restarts when the segment is closed and opened again. Merge failures and the secondary index (sidx) of traces are not covered.
+
+**Expression (indexes that lost writes)**: `max by (pod_name, group) ({__name__=~"banyandb_.+_inverted_index_total_errors"}) > 0`
+
+To recover, find the cause in the log (`native: persistence failed`), fix the disk, and restart the node so that the index opens again. Rows written in between keep their data but stay without index entries.
 
 ## Data: Internal Queue
 

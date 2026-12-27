@@ -26,6 +26,7 @@ import (
 	propertyv1 "github.com/apache/skywalking-banyandb/api/proto/banyandb/property/v1"
 	"github.com/apache/skywalking-banyandb/pkg/convert"
 	"github.com/apache/skywalking-banyandb/pkg/index"
+	"github.com/apache/skywalking-banyandb/pkg/index/metrics"
 	"github.com/apache/skywalking-banyandb/pkg/index/native"
 	"github.com/apache/skywalking-banyandb/pkg/index/native/criteria"
 	"github.com/apache/skywalking-banyandb/pkg/index/nativeanalysis"
@@ -45,12 +46,12 @@ var (
 //nolint:govet // callback and owner fields are intentionally kept together.
 type nativePropertyStore struct {
 	owner   *native.Owner
+	metrics *metrics.Metrics
 	wait    bool
-	observe func(int64, int64)
 }
 
 func newNativePropertyStore(
-	path string, lease native.PathRootLease, wait bool, persistInterval time.Duration, observe func(int64, int64),
+	path string, lease native.PathRootLease, wait bool, persistInterval time.Duration, idxMetrics *metrics.Metrics,
 	prepareMerge native.PrepareMergeCallback,
 ) (*nativePropertyStore, error) {
 	if lease == nil {
@@ -68,15 +69,15 @@ func newNativePropertyStore(
 	if err != nil {
 		return nil, err
 	}
-	return &nativePropertyStore{owner: owner, wait: wait, observe: observe}, nil
+	return &nativePropertyStore{owner: owner, wait: wait, metrics: idxMetrics}, nil
 }
 
 func (s *nativePropertyStore) collectMetrics() {
-	if s == nil || s.owner == nil || s.observe == nil {
+	if s == nil || s.owner == nil {
 		return
 	}
-	count, size := s.owner.Stats()
-	s.observe(count, size)
+	s.metrics.ObserveNative(s.owner.Stats())
+	s.metrics.AddNativeErrors(s.owner.TakeFailures())
 }
 
 func (s *nativePropertyStore) takeFileSnapshot(destination string) error {

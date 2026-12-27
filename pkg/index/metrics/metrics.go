@@ -217,3 +217,14 @@ func (m *Metrics) ObserveNativeActivity(admittedDocuments, acquiredViews uint64,
 	m.totalUpdates.Set(float64(admittedDocuments), labelValues...)
 	m.totalTermSearchersStarted.Set(float64(acquiredViews), labelValues...)
 }
+
+// AddNativeErrors adds the failures a native owner met since the previous
+// call to total errors. It adds rather than sets because the owners of one
+// segment's shards share their label values: a healthy shard must not
+// overwrite the failures of another one. Adding zero exports the series.
+func (m *Metrics) AddNativeErrors(failures uint64, labelValues ...string) {
+	if m == nil {
+		return
+	}
+	m.totalErrors.Add(float64(failures), labelValues...)
+}

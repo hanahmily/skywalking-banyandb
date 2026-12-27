@@ -151,4 +151,5 @@ func (e *elementIndex) collectMetrics(labelValues ...string) {
 	e.metrics.ObserveNative(dataCount, dataBytes, labelValues...)
 	admitted, acquired := e.store.Activity()
 	e.metrics.ObserveNativeActivity(admitted, acquired, labelValues...)
+	e.metrics.AddNativeErrors(e.store.TakeFailures(), labelValues...)
 }
