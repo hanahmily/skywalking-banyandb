@@ -236,6 +236,9 @@ type OwnerOptions struct {
 	// counts from every query this owner serves. Nil, the default, drops
 	// every count.
 	TimeMetrics TimeMetrics
+	// Metrics receives the owner's lifecycle events and state changes as they
+	// happen. Nil, the default, drops them.
+	Metrics OwnerMetrics
 }
 
 // Owner serializes mutation admission and publishes immutable roots. A root
@@ -278,12 +281,9 @@ type Owner struct {
 	// pinned by Acquire (one per searcher).
 	admittedDocuments atomic.Uint64
 	acquiredViews     atomic.Uint64
-	// failures counts the failures TakeFailures has not returned yet: the
-	// persistence fault, once, and every write refused by Batch or
-	// CompleteSegment.
-	failures   atomic.Uint64
-	persistMu  sync.Mutex
-	persistErr error
+	mstate            metricsState
+	persistMu         sync.Mutex
+	persistErr        error
 	// pendingCallbacks accumulates every PersistentCallback admitted since the
 	// persistence worker's last successful (or failed) flush. Multiple
 	// admissions that land before the worker gets a turn share the single
@@ -495,7 +495,12 @@ func NewOwner(options OwnerOptions) (*Owner, error) {
 	owner.durable.Store(durableGeneration)
 	if options.PresenceCacheBytes > 0 {
 		owner.presenceCache = newPresenceCache(options.PresenceCacheBytes)
+		owner.presenceCache.metrics = options.Metrics
+		owner.presenceCache.report = owner.reportPresence
+		owner.reportPresence(0, 0, int64(options.PresenceCacheBytes))
 	}
+	owner.syncState()
+	owner.refreshDisk()
 	if options.Persist != nil || options.Path != "" {
 		queue := &persistenceQueue{wake: make(chan struct{}, 1)}
 		owner.persistQ = queue
@@ -756,6 +761,11 @@ func (o *Owner) drainPersistence(ctx context.Context, interval time.Duration) {
 					break
 				}
 			}
+			if o.options.Metrics != nil {
+				o.options.Metrics.Persisted(time.Since(persistStarted))
+				o.syncState()
+				o.refreshDisk()
+			}
 		} else if len(callbacks) == 0 {
 			o.persistMu.Lock()
 			if o.persistErr == nil {
@@ -815,7 +825,9 @@ func (o *Owner) markPersistenceFailure(err error) error {
 	o.mu.Lock()
 	if o.durabilityFault == nil {
 		o.durabilityFault = fmt.Errorf("%w: %w", ErrPersistenceFailed, err)
-		o.failures.Add(1)
+		if o.options.Metrics != nil {
+			o.options.Metrics.Refused()
+		}
 	}
 	fault := o.durabilityFault
 	o.mu.Unlock()
@@ -1092,6 +1104,7 @@ func (o *Owner) promotePersistedHandles(promotions []persistedPromotion) {
 	old := o.root
 	o.root = next
 	o.roots[next] = struct{}{}
+	o.syncStateLocked()
 	old.release()
 	o.pruneRootsLocked()
 	o.mu.Unlock()
@@ -1119,6 +1132,9 @@ func (o *Owner) Acquire(ctx context.Context) (*ReadView, error) {
 	}
 	o.root.refs.Add(1)
 	o.acquiredViews.Add(1)
+	if o.options.Metrics != nil {
+		o.options.Metrics.ViewAcquired()
+	}
 	return &ReadView{owner: o, root: o.root}, nil
 }
 
@@ -1137,20 +1153,14 @@ func (o *Owner) Batch(ctx context.Context, batch Batch) error {
 		err = o.batch(batch)
 	}
 	if err != nil {
-		o.countRefusal(err)
+		o.recordRefusal(err)
 		return err
 	}
 	o.admittedDocuments.Add(uint64(len(batch.Documents)))
-	return nil
-}
-
-// countRefusal counts a write this owner did not admit. A write that lost a
-// race with Close, or whose caller gave up, is not an index failure.
-func (o *Owner) countRefusal(err error) {
-	if errors.Is(err, ErrOwnerClosed) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return
+	if o.options.Metrics != nil {
+		o.options.Metrics.Admitted(len(batch.Documents), len(batch.Deletes))
 	}
-	o.failures.Add(1)
+	return nil
 }
 
 func (o *Owner) batch(batch Batch) error {
@@ -1212,6 +1222,7 @@ func (o *Owner) finishPreparedBatchLocked(queue *persistenceQueue, prepared prep
 	if err == nil {
 		old := o.root
 		o.root = next
+		o.syncStateLocked()
 		old.release() // release the owner-held reference to the old root
 		o.pruneRootsLocked()
 		if prepared.segment != nil {
@@ -1588,7 +1599,7 @@ func (o *Owner) forceMergeAll(ctx context.Context) error {
 }
 
 //nolint:gocyclo // admission, merge, and stale-root checks are kept explicit.
-func (o *Owner) compact(ctx context.Context, plan func([]mergeCandidate) []mergeTask) error {
+func (o *Owner) compactTask(ctx context.Context, plan func([]mergeCandidate) []mergeTask, onMergeStart func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1643,6 +1654,7 @@ func (o *Owner) compact(ctx context.Context, plan func([]mergeCandidate) []merge
 		return fmt.Errorf("validate native root lease: %w", err)
 	}
 	task := tasks[0]
+	onMergeStart()
 
 	inputs := make([]nativeice.MergeInput, 0, len(task.candidates))
 	taskSegments := make(map[uint64]*memorySegment, len(task.candidates))
@@ -1774,6 +1786,7 @@ func (o *Owner) compact(ctx context.Context, plan func([]mergeCandidate) []merge
 	o.root = next
 	o.roots[next] = struct{}{}
 	o.nextSegmentID++
+	o.syncStateLocked()
 	old.release()
 	o.pruneRootsLocked()
 	for mergedID := range taskSegments {
@@ -1840,6 +1853,8 @@ func (o *Owner) CollectGarbage(ctx context.Context) error {
 		o.mu.Unlock()
 	}()
 	defer root.release()
+	// Obsolete files leave the directory below; re-measure it afterwards.
+	defer o.refreshDisk()
 	// Segments released before this collection may still be being closed;
 	// let that finish so no file is deleted under an open descriptor.
 	segmentDisposals.wait()
@@ -2777,6 +2792,9 @@ func (v *ReadView) Close() error {
 	}
 	v.root.release()
 	if v.owner != nil {
+		if v.owner.options.Metrics != nil {
+			v.owner.options.Metrics.ViewReleased()
+		}
 		v.owner.requestGarbageCollection()
 	}
 	return nil
@@ -2850,6 +2868,8 @@ func (o *Owner) Close() error {
 	o.mu.Lock()
 	oldRoot := o.root
 	o.root = nil
+	o.syncStateLocked()
+	defer o.releaseMetricsState()
 	o.admittedIdentifiers, o.admittedSegments = nil, nil
 	oldRoot.release()
 	o.pruneRootsLocked()

@@ -25,6 +25,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 
+	"github.com/apache/skywalking-banyandb/api/common"
 	"github.com/apache/skywalking-banyandb/banyand/observability/services"
 	idxmetrics "github.com/apache/skywalking-banyandb/pkg/index/metrics"
 	"github.com/apache/skywalking-banyandb/pkg/index/native"
@@ -52,12 +53,15 @@ func TestSeriesIndexErrorsMetric(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	factory := services.NewFactory(prom.NewProvider(meter.NewHierarchicalScope("banyandb", "_").SubScope("test"), reg), nil, nil)
 	const name = "banyandb_test_inverted_index_total_errors"
-	si, err := newSeriesIndex(context.Background(), dir, 1, 0, idxmetrics.NewMetrics(factory, "seg"), &testRootLease{})
+	// The index binds its metric labels when it opens, as a segment does.
+	ctx := common.SetPosition(context.Background(), func(p common.Position) common.Position {
+		p.Segment = "20261227"
+		return p
+	})
+	si, err := newSeriesIndex(ctx, dir, 1, 0, idxmetrics.NewMetrics(factory, "seg"), &testRootLease{})
 	require.NoError(t, err)
-	si.p.Segment = "20261227"
 	defer func() { require.ErrorIs(t, si.Close(), native.ErrPersistenceFailed) }()
 
-	si.collectMetrics()
 	value, exported := gaugeOf(t, reg, name)
 	require.True(t, exported, "a healthy index must export the series at 0")
 	require.Zero(t, value)
@@ -67,13 +71,11 @@ func TestSeriesIndexErrorsMetric(t *testing.T) {
 	require.NoError(t, os.WriteFile(indexPath, []byte("not a directory"), 0o600))
 	require.NoError(t, si.Insert(buildOneSeriesDoc(t, "before-the-fault")))
 	require.Eventually(t, func() bool {
-		si.collectMetrics()
 		value, _ = gaugeOf(t, reg, name)
 		return value == 1
 	}, 10*time.Second, 20*time.Millisecond, "a failed background persist must be counted without waiting for Close")
 
 	require.ErrorIs(t, si.Insert(buildOneSeriesDoc(t, "after-the-fault")), native.ErrPersistenceFailed)
-	si.collectMetrics()
 	value, _ = gaugeOf(t, reg, name)
 	require.Equal(t, 2.0, value, "a refused write must be counted")
 }

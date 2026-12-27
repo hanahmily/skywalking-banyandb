@@ -159,7 +159,7 @@ func (s *externalSegmentStreamer) CompleteSegment() error {
 	}
 	s.mu.Unlock()
 	if closeErr != nil {
-		s.owner.countRefusal(closeErr)
+		s.owner.recordRefusal(closeErr)
 		_ = fileSystem.DeleteFile(stagedPath)
 		s.owner.removeExternalStreamer(s)
 		return closeErr
@@ -314,6 +314,7 @@ func (o *Owner) introduceExternalSegment(ctx context.Context, stagedPath string)
 	o.root = next
 	o.roots[next] = struct{}{}
 	o.nextSegmentID++
+	o.syncStateLocked()
 	old.release()
 	o.pruneRootsLocked()
 	o.schedulePersistLocked(queue, nil, false)

@@ -55,17 +55,6 @@ func (o *Owner) Activity() (admittedDocuments, acquiredViews uint64) {
 	return o.admittedDocuments.Load(), o.acquiredViews.Load()
 }
 
-// TakeFailures returns the number of failures since its previous call: a
-// persistence failure, after which the owner refuses every write until it is
-// reopened, and each write refused by Batch or CompleteSegment. A write that
-// lost a race with Close, or whose caller gave up, is not a failure.
-func (o *Owner) TakeFailures() uint64 {
-	if o == nil {
-		return 0
-	}
-	return o.failures.Swap(0)
-}
-
 // Reset publishes an empty root. Existing pinned views remain readable until
 // they close; the reset itself is persisted through the same background
 // worker as normal writes.
@@ -92,6 +81,7 @@ func (o *Owner) Reset() error {
 	next.refs.Store(1)
 	old := o.root
 	o.root = next
+	o.syncStateLocked()
 	o.admittedIdentifiers, o.admittedSegments = nil, nil
 	// Reset drops every document, so no cached presence may survive it.
 	o.presenceCache.reset()

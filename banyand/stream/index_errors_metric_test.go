@@ -51,8 +51,6 @@ func TestElementIndexErrorsMetric(t *testing.T) {
 		require.ErrorIs(t, broken.Close(), native.ErrPersistenceFailed)
 	}()
 	errorsTotal := func() float64 {
-		broken.collectMetrics(labels...)
-		healthy.collectMetrics(labels...)
 		families, err := reg.Gather()
 		require.NoError(t, err)
 		for _, family := range families {

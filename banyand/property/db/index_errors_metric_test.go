@@ -59,7 +59,6 @@ func TestAsyncPropertyIndexErrorsMetric(t *testing.T) {
 	shard, err := db.loadShard(ctx, testPropertyGroup, 0)
 	require.NoError(t, err)
 	errorsTotal := func() float64 {
-		shard.nativeStore.collectMetrics()
 		families, gatherErr := reg.Gather()
 		require.NoError(t, gatherErr)
 		for _, family := range families {

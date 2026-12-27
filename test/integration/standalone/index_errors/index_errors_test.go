@@ -46,7 +46,12 @@ import (
 	integration_standalone "github.com/apache/skywalking-banyandb/test/integration/standalone"
 )
 
-const errorsMetric = "banyandb_stream_storage_inverted_index_total_errors"
+const (
+	errorsMetric = "banyandb_stream_storage_inverted_index_total_errors"
+	// These are exported by the native index at 0 as soon as it opens.
+	mergeFailedMetric = "banyandb_stream_storage_native_merge_failed_total"
+	pendingMetric     = "banyandb_stream_storage_native_persist_pending_generations"
+)
 
 func TestStandaloneIndexErrors(t *testing.T) {
 	gomega.RegisterFailHandler(g.Fail)
@@ -55,6 +60,11 @@ func TestStandaloneIndexErrors(t *testing.T) {
 
 // indexErrors sums the metric over the segments of group and reports whether it is exported.
 func indexErrors(url, group string) (total float64, exported bool) {
+	return metricTotal(url, errorsMetric, group)
+}
+
+// metricTotal sums the named metric over the segments of group.
+func metricTotal(url, name, group string) (total float64, exported bool) {
 	resp, err := http.Get(url) //nolint:gosec,noctx // a local test endpoint
 	if err != nil {
 		return 0, false
@@ -63,10 +73,14 @@ func indexErrors(url, group string) (total float64, exported bool) {
 	parser := expfmt.NewTextParser(model.UTF8Validation)
 	families, err := parser.TextToMetricFamilies(resp.Body)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	for _, metric := range families[errorsMetric].GetMetric() {
+	for _, metric := range families[name].GetMetric() {
 		for _, label := range metric.GetLabel() {
 			if label.GetName() == "group" && label.GetValue() == group {
-				total, exported = total+metric.GetGauge().GetValue(), true
+				if metric.GetGauge() != nil {
+					total, exported = total+metric.GetGauge().GetValue(), true
+				} else {
+					total, exported = total+metric.GetCounter().GetValue(), true
+				}
 			}
 		}
 	}
@@ -149,6 +163,10 @@ var _ = g.Describe("Inverted index errors of a standalone node", func() {
 			total, exported := indexErrors(url, "default")
 			gm.Expect(exported).To(gomega.BeTrue(), "a healthy index exports the series at 0")
 			gm.Expect(total).To(gomega.BeZero())
+			for _, name := range []string{mergeFailedMetric, pendingMetric, "banyandb_stream_tst_inverted_index_total_errors", "banyandb_stream_tst_native_merge_failed_total"} {
+				_, ok := metricTotal(url, name, "default")
+				gm.Expect(ok).To(gomega.BeTrue(), "%s is exported at 0 by a healthy index", name)
+			}
 		}, flags.EventuallyTimeout, 200*time.Millisecond).Should(gomega.Succeed())
 
 		// A plain file in place of the series index directory makes the next persist fail, as a disk fault would.
