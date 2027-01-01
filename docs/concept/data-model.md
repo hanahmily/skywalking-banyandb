@@ -209,8 +209,9 @@ For a measure with the entity `(service_id, entity_id)`:
 
 Both kinds are valid. The second one takes more CPU on the data nodes, because joining two results means to decode, sort and encode them, so prefer the first one if it answers the same question. BanyanDB logs a message for the second kind when the aggregation is created or updated, and when an update of the source measure changes its sharding key. A group with a single shard doesn't need to join results.
 
-There are two limits:
+There are three limits:
 
+- Compaction joins two results at a time and keeps the best `counters_number` entities after each join. So entities near the cut-off are approximate: one can be missing or outdated, depending on the order of the joins. Set `counters_number` well above the number of entities you query.
 - Results are joined with the version of each entity only within one compaction. If a later compaction joins the outcome with an older result that was not part of it, an entity can keep an outdated value for that window.
 - If one liaison ranks a whole group, compaction keeps the newest result instead of joining. A window may then miss entries when a liaison restarts, joins or leaves during the window. This case is possible but hasn't been tested.
 
